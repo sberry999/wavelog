@@ -65,6 +65,20 @@ class Logbook_model extends CI_Model {
 	}
 
 	/**
+	 * Fire a QSO event for add-ons, see libraries/Qso_events.php
+	 *
+	 * @param string $event   Event name
+	 * @param mixed  ...$args Passed to the listeners
+	 * @return array Messages from the listeners, sanitized like the export errors
+	 */
+	private function fire_qso_event($event, ...$args) {
+		$this->load->is_loaded('qso_events') ?: $this->load->library('qso_events');
+		return array_map(function ($msg) {
+			return ['provider' => $this->sanitize_export_error($msg['provider']), 'message' => $this->sanitize_export_error($msg['message'])];
+		}, $this->qso_events->fire($event, ...$args));
+	}
+
+	/**
 	 * Worker-ready: notify about new qsos for a user
 	 *
 	 * @param int $user_id User (or clubstation) whose QSO topic is notified, 0 is a no-op
@@ -1059,6 +1073,7 @@ class Logbook_model extends CI_Model {
 			$this->db->insert($this->config->item('table_name'), $data);
 
 			$last_id = $this->db->insert_id();
+			$event_messages = $this->fire_qso_event('qso_after_insert', $last_id, $data, $skipexport);
 
 			if ($this->session->userdata('user_amsat_status_upload') && $data['COL_PROP_MODE'] == "SAT") {
 				$this->upload_amsat_status($data);
@@ -1165,7 +1180,7 @@ class Logbook_model extends CI_Model {
 				}
 			}
 
-				$this->last_export_errors = $export_errors;
+				$this->last_export_errors = array_merge($export_errors, $event_messages);
 			}
 
 			// Invalidate DXCluster cache for this callsign
@@ -2090,6 +2105,7 @@ class Logbook_model extends CI_Model {
 			$retvals['success']=true;
 			$this->notify_qso_change($station_profile->user_id);
 			$this->notify_contest_change($this->contest_session_for_notify($this->input->post('id', true)));
+			$this->fire_qso_event('qso_after_update', $this->input->post('id', true));
 
 			// Invalidate DXCluster cache for this callsign
 			$this->dxclustercache->invalidate_for_callsign($data['COL_CALL']);
@@ -2132,6 +2148,7 @@ class Logbook_model extends CI_Model {
 
 		$this->db->where('COL_PRIMARY_KEY', $id);
 		$this->db->update($this->config->item('table_name'), $data);
+		$this->fire_qso_event('qso_after_update', $id);
 
 		if (($old_clublog == 'I' || $old_clublog == 'Y') && $clublog_relevant_update) {
 			$this->set_clublog_modified($id);
@@ -4973,6 +4990,10 @@ class Logbook_model extends CI_Model {
 
 			// Look up before the delete, contest_qsos cascades with it
 			$contest_session_id = $this->contest_session_for_notify($id);
+
+			if ($callsign !== null) {
+				$this->fire_qso_event('qso_before_delete', $qso->row());
+			}
 
 			$this->load->model('qsl_model');
 			$this->load->model('eqsl_images');
